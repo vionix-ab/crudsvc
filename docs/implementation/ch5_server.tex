@@ -1,0 +1,40 @@
+\chapter{Server and configuration}
+\section{Configuration}
+\begin{longtable}{@{}l l p{7.4cm}@{}}
+\toprule Variable & Default & Purpose\\\midrule\endhead
+\code{TLS_CERT_FILE} & none (required) & Path to the certificate chain in PEM format.\\
+\code{TLS_KEY_FILE} & none (required) & Path to the private key in PEM format.\\
+\code{DATABASE_URL} & none (required) & PostgreSQL connection string, for example \code{postgresql://webapp_user:...@localhost:5432/webapp?sslmode=disable}; percent-encode special characters in the password. For a remote database use \code{sslmode=verify-full}.\\
+\code{LISTEN_ADDR} & \code{:8443} & Address and port to listen on.\\\bottomrule
+\end{longtable}
+The process exits with a log message if \code{DATABASE_URL}, \code{TLS_CERT_FILE} or \code{TLS_KEY_FILE} is missing, or if the certificate cannot be loaded (SC-03).
+
+\section{HTTPS only}
+The server is started with \code{srv.ListenAndServeTLS("", "")}; the certificate comes from \code{TLSConfig}, so the file arguments are empty. Only one listener exists. There is deliberately no port 80 listener and no redirect: a client that speaks plain HTTP to the TLS port receives a 400 response from Go's server and no application data (SC-01). To serve on port 443 without running as root, add \code{AmbientCapabilities=CAP_NET_BIND_SERVICE} to the unit and set \code{LISTEN_ADDR=:443}.
+
+\section{TLS configuration (internal/tlsconf)}
+\begin{itemize}
+\item \code{MinVersion} is TLS 1.2 (SC-02); cipher suites are left to Go's secure defaults.
+\item \code{NextProtos} lists \code{h2} and \code{http/1.1}, so HTTP/2 is negotiated when the client supports it.
+\item \code{GetCertificate} returns the certificate held in an atomic pointer. \code{Reload} reads the files again and swaps the pointer only if parsing succeeds, so a bad renewal never breaks a running service (SC-04).
+\end{itemize}
+In \code{main.go}, a goroutine listens for SIGHUP and calls \code{Reload}; the \code{systemd} unit maps \code{systemctl reload} to SIGHUP through \code{ExecReload}. Existing connections keep their session; new handshakes use the new certificate.
+
+\section{Connection pool}
+\code{database/sql} provides the pool. Settings: at most 10 open and 4 idle connections (the \code{webapp_user} role is limited to 20 connections), connections recycled after 30 minutes. Keep the total below PostgreSQL's \code{max_connections}.
+
+\section{HTTP server hardening}
+\begin{longtable}{@{}l l p{7.4cm}@{}}
+\toprule Setting & Value & Reason\\\midrule\endhead
+ReadHeaderTimeout & 5 s & Defeats slow-header clients.\\
+ReadTimeout & 15 s & Bounds the time to read a request.\\
+WriteTimeout & 30 s & Bounds the time to write a response.\\
+IdleTimeout & 60 s & Releases idle keep-alive connections.\\
+MaxHeaderBytes & 64 KiB & Limits header size.\\\bottomrule
+\end{longtable}
+
+\section{Graceful shutdown}
+\code{signal.NotifyContext} cancels a context on SIGINT or SIGTERM. The main goroutine then calls \code{srv.Shutdown} with a 15-second deadline, which stops accepting connections and waits for in-flight requests (NF-06). If \code{ListenAndServe} fails for any reason other than \code{http.ErrServerClosed}, the error is logged and shutdown is triggered.
+
+\section{Logging}
+\code{log/slog} with a JSON handler writes to standard error; \code{systemd} captures it in the journal (\code{journalctl -u crudsvc}).

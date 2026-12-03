@@ -1,0 +1,29 @@
+\chapter{Testing and verification}
+\section{What has been verified}
+The following were run on PostgreSQL 16 using the delivered SQL files:
+\begin{itemize}
+\item with the guide's role setup reproduced, \code{01_owner_schema.sql} runs as \code{webapp_owner} and \code{02_user_seed.sql} runs as \code{webapp_user}; \code{03_verify_user.sql} prints PASS for all eight checks (no drop, create or alter; no audit update or delete; bad status and duplicate e-mail rejected);
+\item insert with traceability fields; an update that tries to overwrite \code{created_by} leaves it unchanged and advances \code{modified_at};
+\item duplicate e-mail fails on the unique constraint (SQLSTATE 23505);
+\item a non-UUID text value fails with SQLSTATE 22P02;
+\item the service account is denied UPDATE and DELETE on \code{audit.events};
+\item an invalid status is rejected by the check constraint.
+\end{itemize}
+An automated test in \code{internal/tlsconf} starts a TLS server with a generated certificate and confirms that: an HTTPS request succeeds; a TLS 1.1 client is refused; plain HTTP to the TLS port gets 400; a new certificate is not served until \code{Reload} and is served afterwards; missing certificate files cause an error. It passes with \code{go test ./internal/tlsconf/}.
+
+The Go packages pass \code{go vet}; \code{main.go} was type-checked against a stub driver. The full service has not yet been run against a real driver or tested through HTTP.
+
+\section{Recommended automated tests}
+\begin{longtable}{@{}l p{11cm}@{}}
+\toprule Level & Suggested tests\\\midrule\endhead
+Unit (\code{store}) & \code{Validate}: valid and invalid e-mails, name lengths, status values, case folding.\\
+Unit (\code{tlsconf}) & Provided: HTTPS, TLS version floor, plain-HTTP refusal, reload, missing files.\\
+Unit (\code{api}) & Use \code{httptest} with a handler built on a test database: status codes, \code{Location}, body limit, unknown field, bad UUID, \code{limit} clamping, panic recovery.\\
+Integration & Start a throw-away PostgreSQL (container or temporary cluster), apply the SQL, run create/read/update/delete and compare \code{/v1/audit} output with the rows.\\
+Atomicity & Revoke INSERT on \code{audit.events} for the test role and confirm that a create returns 500 and leaves no user row.\\
+Concurrency & Run parallel updates of one row and confirm one audit event per update with consistent before/after images.\\
+Load & Drive the API with a load tool and compare with NF-04.\\\bottomrule
+\end{longtable}
+
+\section{Manual smoke test}
+After deployment: check \code{https://host:8443/healthz} and that \code{http://host:8443/healthz} is refused; check \code{ss -ltn} shows only the HTTPS port; create, read, update and delete one user; read its audit events (expect three); confirm that \code{psql} as \code{webapp_user} cannot modify \code{audit.events}.

@@ -1,0 +1,20 @@
+[Unit]
+Description=CRUD demo web service
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+User=crudsvc
+Group=crudsvc
+EnvironmentFile=/etc/crudsvc/env
+ExecStart=/opt/crudsvc/crudsvc
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,270 @@
+\documentclass[a4paper,11pt]{article}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{booktabs,longtable,array}
+\usepackage{hyperref}
+\usepackage{fancyhdr}
+\usepackage{xstring}
+% \code{...}: verbatim-like inline text; spaces kept; line breaks allowed after / _ and .
+\newcommand{\code}[1]{{\ttfamily\expandafter\codeb\expandafter{\detokenize{#1}}}}
+\newcommand{\codeb}[1]{\StrSubstitute{#1}{/}{/\allowbreak}[\codea]\StrSubstitute{\codea}{\detokenize{_}}{\detokenize{_}\allowbreak}[\codea]\StrSubstitute{\codea}{.}{.\allowbreak}[\codea]\codea}
+\renewcommand{\arraystretch}{1.25}\emergencystretch=3em
+\setlength{\parskip}{4pt}\setlength{\parindent}{0pt}
+\pagestyle{fancy}\fancyhf{}
+\lhead{Software Requirements Specification}\rhead{CRUD Web Service}\cfoot{\thepage}
+\hypersetup{colorlinks=true,linkcolor=blue,urlcolor=blue}
+
+\title{Software Requirements Specification\\[4pt]\large CRUD Web Service with PostgreSQL Audit Trail}
+\author{Prepared in the structure of ISO/IEC/IEEE 29148}
+\date{Version 1.0 \quad 23 November 2026}
+
+\begin{document}
+\maketitle
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Document status & Draft for review\\
+Product & CRUD Web Service (demonstration release)\\
+Related document & Implementation Details (docs/implementation)\\
+\bottomrule
+\end{tabular}
+\end{center}
+\tableofcontents
+\newpage
+
+%------------------------------------------------------------
+\section{Introduction}
+\subsection{Purpose}
+This document specifies the requirements of the CRUD Web Service: a stand-alone web server, written in Go, that lets clients create, read, update and delete user records through a REST/JSON API and keeps a tamper-resistant audit trail of every change. It is intended for developers, testers, administrators and reviewers of the project.
+
+\subsection{Scope}
+The product is a single Go executable that runs as a \code{systemd} service on an Ubuntu Server virtual machine and stores its data in a PostgreSQL database on the same machine. The demonstration release manages one business entity (\emph{user}) and one audit log.
+
+\textbf{In scope:} user CRUD API, audit logging, database schemas, deployment as a service.\\
+\textbf{Out of scope (this release):} authentication and authorisation, a web user interface, multi-node deployment, certificate issuance (certificates are supplied by the administrator), data migration tooling.
+
+\subsection{Definitions, acronyms and abbreviations}
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{3.2cm}p{11.3cm}@{}}
+\toprule
+Term & Meaning\\\midrule\endhead
+API & Application Programming Interface exposed over HTTP.\\
+CRUD & Create, Read, Update, Delete.\\
+Actor & The identifier of the party performing a change; in this release the value of the \code{X-Actor} HTTP header.\\
+Audit event & An immutable row in \code{audit.events} describing one change.\\
+Schema & A PostgreSQL namespace; here \code{app} and \code{audit}.\\
+UUID & Universally unique identifier used as the user primary key.\\
+VM & The remote virtual machine running Ubuntu Server.\\\bottomrule
+\end{longtable}
+
+\subsection{References}
+\begin{itemize}
+\item ISO/IEC/IEEE 29148:2018, Requirements engineering.
+\item The Go Programming Language documentation: \code{net/http}, \code{database/sql}, \code{log/slog}.
+\item PostgreSQL 16 documentation: schemas, triggers, privileges.
+\item RFC 9110, HTTP Semantics.
+\end{itemize}
+
+\subsection{Document overview}
+Section 2 describes the product context. Section 3 lists the specific requirements, each with a unique identifier. Section 4 defines how each requirement is verified. Section 5 records open items.
+
+%------------------------------------------------------------
+\section{Overall description}
+\subsection{Product perspective}
+The service sits between HTTP clients and a PostgreSQL database.
+
+\begin{center}
+\begin{tabular}{|c|c|c|c|c|}
+\hline
+HTTPS client & $\rightarrow$ & Go web service (\code{systemd}) & $\rightarrow$ & PostgreSQL (\code{app}, \code{audit})\\\hline
+\end{tabular}
+\end{center}
+
+\textbf{Infrastructure assumptions (given):} one remote VM running Ubuntu Server (development on macOS is also supported); PostgreSQL installed with database \code{webapp}, an owner account \code{webapp_owner} that creates the schema and a service account \code{webapp_user} that the running service uses, as set up by the PostgreSQL setup guide; a TLS certificate and private key for the service's host name.
+
+\subsection{Product functions}
+\begin{itemize}
+\item Manage user records (create, retrieve one, list, replace, delete).
+\item Record who changed what and when, on every row of every table.
+\item Record every successful change in an append-only audit log, including the data before and after.
+\item Report service health, including database reachability.
+\item Protect all traffic with TLS (HTTPS only).
+\end{itemize}
+
+\subsection{User classes}
+\begin{tabular}{@{}p{3.6cm}p{10.9cm}@{}}
+\toprule Class & Description\\\midrule
+API client & Program or person calling the API with an HTTP tool.\\
+Administrator & Installs, configures and monitors the service on the VM.\\
+Auditor & Reads audit events through the API or the database.\\\bottomrule
+\end{tabular}
+
+\subsection{Operating environment}
+Ubuntu Server (64-bit), PostgreSQL 16 or later, Go 1.24 or later for building. The service is distributed as one statically linked binary.
+
+\subsection{Design and implementation constraints}
+\begin{itemize}
+\item C1: Implementation language is Go; the standard library is preferred.
+\item C2: The only permitted third-party package is the PostgreSQL driver \code{github.com/jackc/pgx/v5}.
+\item C3: The database has two schemas: one for user details and one for audit records.
+\item C6: Schema objects are created only by \code{webapp_owner}; the service and the seeding script run as \code{webapp_user}, which holds no DDL privilege.
+\item C4: Every table carries created-by, created-at, modified-by and modified-at columns.
+\item C5: The service shall be reachable over HTTPS only. Plain HTTP shall not be offered.
+\end{itemize}
+
+\subsection{Assumptions and dependencies}
+\begin{itemize}
+\item A1: Network access to the service is restricted by the VM firewall.
+\item A2: There is no authentication in this release; the actor identity is supplied by the caller and is therefore \emph{not trusted}.
+\item A3: System time on the VM is correct (timestamps come from the database clock).
+\end{itemize}
+
+%------------------------------------------------------------
+\section{Specific requirements}
+Priority: M = must, S = should.
+
+\subsection{Functional requirements}
+\begin{longtable}{@{}l p{9.6cm} c@{}}
+\toprule ID & Requirement & Pri\\\midrule\endhead
+FR-01 & The service shall create a user from an e-mail address, a full name and an optional status, and return the stored record with HTTP 201 and a \code{Location} header. & M\\
+FR-02 & The service shall return one user by identifier (HTTP 200) or HTTP 404 if it does not exist. & M\\
+FR-03 & The service shall list users ordered by creation time, with \code{limit} (default 50, maximum 200) and \code{offset} parameters. & M\\
+FR-04 & The service shall replace the editable fields of an existing user (HTTP 200) or return HTTP 404. & M\\
+FR-05 & The service shall delete a user (HTTP 204) or return HTTP 404. & M\\
+FR-06 & The service shall reject a second user with an e-mail address already in use with HTTP 409. E-mail comparison is case-insensitive (addresses are stored in lower case). & M\\
+FR-07 & The service shall validate input: e-mail syntax and length at most 254; full name 1--200 characters; status either \code{active} or \code{suspended}. Violations return HTTP 400. & M\\
+FR-08 & The service shall reject malformed JSON, unknown JSON fields and bodies larger than 64 KiB with HTTP 400. & M\\
+FR-09 & The service shall reject an identifier that is not a UUID with HTTP 400. & M\\
+FR-10 & The service shall ignore any client attempt to set server-controlled fields (identifier, creation and modification columns). & M\\
+FR-11 & The service shall provide a health endpoint returning HTTP 200 when the database answers a ping and HTTP 503 otherwise. & S\\
+\bottomrule
+\end{longtable}
+
+\subsubsection{Audit requirements}
+\begin{longtable}{@{}l p{9.6cm} c@{}}
+\toprule ID & Requirement & Pri\\\midrule\endhead
+AU-01 & Every successful create, update and delete of a user shall produce exactly one audit event. & M\\
+AU-02 & The audit event shall be written in the same database transaction as the change; if either fails, both are rolled back. & M\\
+AU-03 & An audit event shall record action, table name, row identifier, actor, the row before the change (not for create) and the row after the change (not for delete). & M\\
+AU-04 & Audit events shall be append-only: updates and deletes of \code{audit.events} shall be rejected by the database, and the service account shall not hold update or delete privileges on it. & M\\
+AU-05 & The service shall allow audit events to be listed, newest first, optionally filtered by row identifier (\code{limit} default 50, maximum 500). & S\\
+\bottomrule
+\end{longtable}
+
+\subsubsection{Database provisioning}
+\begin{longtable}{@{}l p{9.6cm} c@{}}
+\toprule ID & Requirement & Pri\\\midrule\endhead
+DB-01 & Schemas, tables, indexes, triggers and functions shall be created by script \code{01_owner_schema.sql} run as \code{webapp_owner}. & M\\
+DB-02 & Initial data shall be loaded by script \code{02_user_seed.sql} run as \code{webapp_user}, using parameterised statements only, each row inserted together with its audit event in one statement. & M\\
+DB-03 & Script \code{03_verify_user.sql} shall report PASS or FAIL for each privilege and constraint check. & S\\
+DB-04 & The service shall use the database \code{webapp} through \code{DATABASE_URL}; every object name in SQL shall be schema-qualified. & M\\
+\bottomrule
+\end{longtable}
+
+\subsubsection{Transport security}
+\begin{longtable}{@{}l p{9.6cm} c@{}}
+\toprule ID & Requirement & Pri\\\midrule\endhead
+SC-01 & The service shall accept connections over HTTPS only. It shall not open a plain-HTTP listener and shall not redirect HTTP to HTTPS. A plain-HTTP request sent to the HTTPS port shall be refused (the Go server answers 400). & M\\
+SC-02 & The service shall negotiate TLS 1.2 or later; older protocol versions shall be refused. HTTP/2 shall be available through ALPN. & M\\
+SC-03 & The service shall read the certificate and private key from the files named by \code{TLS_CERT_FILE} and \code{TLS_KEY_FILE}. If either is not set, or the files cannot be loaded, the service shall refuse to start. & M\\
+SC-04 & On SIGHUP the service shall reload the certificate and key without dropping connections. If the reload fails, the previous certificate shall stay in use and the error shall be logged. & S\\
+SC-05 & Every response shall carry a \code{Strict-Transport-Security} header (max-age one year). & S\\
+SC-06 & The private key file shall be readable only by root and the service group (mode 640) and shall not be stored in the repository or compiled into the binary. & M\\
+\bottomrule
+\end{longtable}
+
+\subsubsection{Traceability fields}
+\begin{longtable}{@{}l p{9.6cm} c@{}}
+\toprule ID & Requirement & Pri\\\midrule\endhead
+TR-01 & Every table shall have \code{created_by}, \code{created_at}, \code{modified_by} and \code{modified_at}. & M\\
+TR-02 & On insert, \code{created_by} and \code{modified_by} shall be set to the actor, and \code{created_at} and \code{modified_at} to the database time. & M\\
+TR-03 & On update, \code{modified_by} shall be set to the actor and \code{modified_at} to the database time by a database trigger; \code{created_by} and \code{created_at} shall remain unchanged even if a client supplies new values. & M\\
+TR-04 & In the append-only audit table, \code{modified_by} and \code{modified_at} shall remain empty. & M\\
+\bottomrule
+\end{longtable}
+
+\subsection{External interface requirements}
+\subsubsection{HTTP API}
+All endpoints are served over HTTPS only. Content type is \code{application/json}. The caller may send header \code{X-Actor} (at most 100 characters; default \code{anonymous}).
+
+\begin{longtable}{@{}l l p{6.8cm}@{}}
+\toprule Method \& path & Success & Notes\\\midrule\endhead
+\code{POST /v1/users} & 201 & Body: \code{email}, \code{full_name}, optional \code{status}.\\
+\code{GET /v1/users} & 200 & Query: \code{limit}, \code{offset}.\\
+\code{GET /v1/users/{id}} & 200 & \\
+\code{PUT /v1/users/{id}} & 200 & Full replacement of editable fields.\\
+\code{DELETE /v1/users/{id}} & 204 & \\
+\code{GET /v1/audit} & 200 & Query: \code{row_id}, \code{limit}.\\
+\code{GET /healthz} & 200 / 503 & Liveness and database reachability.\\\bottomrule
+\end{longtable}
+
+Error responses are JSON of the form \code{{"error":"message"}} with status 400, 404, 409, 500 or 503. Internal database details shall not appear in responses.
+
+\subsubsection{Database interface}
+The service connects with a PostgreSQL connection string supplied in the environment variable \code{DATABASE_URL}. The listen address is taken from \code{LISTEN_ADDR} (default \code{:8443}). The certificate and key paths are taken from \code{TLS_CERT_FILE} and \code{TLS_KEY_FILE} (both required).
+
+\subsection{Data requirements}
+\begin{longtable}{@{}l l p{7.4cm}@{}}
+\toprule Table & Key & Main columns\\\midrule\endhead
+\code{app.users} & \code{user_id} (UUID) & \code{email} (unique), \code{full_name}, \code{status}, traceability columns.\\
+\code{audit.events} & \code{event_id} (identity) & \code{action}, \code{table_name}, \code{row_id}, \code{actor}, \code{old_data}, \code{new_data}, traceability columns.\\\bottomrule
+\end{longtable}
+
+\subsection{Non-functional requirements}
+\begin{longtable}{@{}l p{10.6cm}@{}}
+\toprule ID & Requirement\\\midrule\endhead
+NF-01 \emph{Safety of data access} & All SQL shall use bound parameters; no SQL text shall be built from client input.\\
+NF-02 \emph{Integrity} & Constraints (primary key, unique, check) shall be enforced by the database as well as by the service.\\
+NF-03 \emph{Least privilege} & The service shall connect as \code{webapp_user}, which has only the privileges it needs: select, insert, update and delete on \code{app.users}; select and insert on \code{audit.events}; no DDL.\\
+NF-04 \emph{Performance} & For up to 100 concurrent clients and a user table of up to 1 million rows, single-record operations shall complete within 200 ms at the 95th percentile on a 2-vCPU VM (to be measured).\\
+NF-05 \emph{Robustness} & Each request shall be limited by a timeout of 10 seconds; the server shall set read, write and idle timeouts; a panic in a handler shall not stop the process.\\
+NF-06 \emph{Availability} & The process shall be restarted automatically on failure by \code{systemd}; on SIGTERM it shall finish in-flight requests (up to 15 s) before exiting.\\
+NF-07 \emph{Observability} & The service shall write structured JSON logs (one line per request, one per error) to standard error, collected by the journal.\\
+NF-08 \emph{Portability} & The binary shall build with \code{CGO_ENABLED=0} and have no runtime dependency other than PostgreSQL and the certificate files.\\
+NF-09 \emph{Maintainability} & Code shall be split into store, API and main packages; database access shall be confined to the store package.\\
+NF-10 \emph{Configuration} & No secrets shall be compiled into the binary or stored in the repository; they are read from an environment file with restricted permissions.\\
+NF-11 \emph{Security (this release)} & Traffic is encrypted (SC-01 to SC-06), but no authentication or authorisation is provided; the service shall not be exposed to untrusted networks until it is added (see Section~\ref{sec:open}).\\
+\bottomrule
+\end{longtable}
+
+%------------------------------------------------------------
+\section{Verification}
+\begin{longtable}{@{}l l p{8.4cm}@{}}
+\toprule Requirement & Method & Verification\\\midrule\endhead
+FR-01 to FR-05 & Test & Call each endpoint with valid data; check status, body and database row.\\
+FR-06 & Test & Create two users with the same e-mail (different case); expect 409.\\
+FR-07 to FR-09 & Test & Send invalid e-mail, long name, bad status, unknown field, oversized body, non-UUID id; expect 400.\\
+FR-10 & Test & Send \code{created_by} and \code{user_id} in a body; expect 400 (unknown field) and unchanged values.\\
+DB-01, DB-04 & Test & Run \code{01_owner_schema.sql} as \code{webapp_owner}; inspect objects with \code{\textbackslash dt app.*} and \code{\textbackslash dt audit.*}; confirm every query in the code names its schema.\\
+DB-02 & Test & Run \code{02_user_seed.sql} as \code{webapp_user}; expect three users and three audit events; confirm no value is concatenated into SQL text.\\
+DB-03 & Test & Run \code{03_verify_user.sql}; expect eight PASS lines and no FAIL.\\
+SC-01 & Test & Connect with plain HTTP to the service port; expect refusal (400). Confirm with \code{ss -ltn} that no other port is listening.\\
+SC-02 & Test & Connect with a TLS 1.1 client; expect handshake failure. Confirm HTTP/2 with \code{curl --http2}.\\
+SC-03 & Test & Start without the variables, and with a missing file; expect exit with an error message.\\
+SC-04 & Test & Replace the certificate files, send SIGHUP, and check the served certificate changed; repeat with a corrupt file and check the old one remains.\\
+SC-05 & Test & Inspect response headers.\\
+SC-06 & Inspection & Check file ownership and mode.\\
+FR-11 & Test & Stop PostgreSQL; expect 503; start it; expect 200.\\
+AU-01 to AU-03 & Test & After each operation, read \code{/v1/audit} and compare with the row.\\
+AU-02 & Test / inspection & Force an audit insert failure; confirm the change was rolled back.\\
+AU-04 & Test & As the service account, run UPDATE and DELETE on \code{audit.events}; expect permission denied. As owner, expect the trigger exception.\\
+TR-01 to TR-04 & Inspection / test & Inspect the schema; update a row with forged \code{created_by}; confirm it is unchanged and \code{modified_at} advanced.\\
+NF-01 & Inspection & Review every query for bound parameters.\\
+NF-03 & Inspection / test & Review the grants in \code{sql/01_owner_schema.sql}; run \code{sql/03_verify_user.sql} as \code{webapp_user} and expect all checks to pass.\\
+NF-04 & Test & Load test with a standard HTTP load tool.\\
+NF-05, NF-06 & Test & Send SIGTERM during a slow request; kill the process and observe the restart.\\
+\bottomrule
+\end{longtable}
+
+\textbf{Already verified in the demonstration build:} the three database scripts were run on PostgreSQL 16 with the role setup of the setup guide (owner creates schema, app user seeds data, all eight verification checks pass), covering DB-01 to DB-03, the grants, triggers, constraints and audit restrictions; Go packages passed \code{go vet}; SC-01, SC-02 and SC-04 (HTTPS, refusal of plain HTTP and TLS 1.1, certificate reload) and SC-03 for missing files are covered by an automated test in \code{internal/tlsconf}. End-to-end API tests are outstanding.
+
+%------------------------------------------------------------
+\section{Open items and future work}\label{sec:open}
+\begin{enumerate}
+\item Authentication and role-based authorisation; derive the actor from the verified identity instead of \code{X-Actor}.
+\item Rate limiting; optional mutual TLS for client authentication.
+\item Soft delete instead of physical delete (audit already retains the old row).
+\item Schema migration tool and automated test suite.
+\item Pagination metadata (total count) and search filters.
+\end{enumerate}
+\end{document}

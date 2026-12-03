@@ -1,0 +1,40 @@
+\chapter{API package}
+\section{Routing}
+Routes are registered on a standard \code{http.ServeMux} using the method-and-wildcard patterns available since Go 1.22. The path value \code{id} is read with \code{r.PathValue("id")}. A request with an unsupported method on a known path receives 405 from the mux automatically.
+
+\section{Middleware}
+A single wrapper (\code{wrap}) provides:
+\begin{itemize}
+\item the \code{Strict-Transport-Security} header (one year) on every response, telling browsers and clients to use HTTPS only (SC-05);
+\item a 10-second context deadline for the request, which the store passes to the database so slow queries are cancelled (NF-05);
+\item panic recovery that logs the panic and answers 500;
+\item one structured log line per request with method, path and duration (NF-07).
+\end{itemize}
+
+\section{Actor}
+Because authentication is out of scope, \code{actor(r)} returns the \code{X-Actor} header or \code{anonymous} if missing or longer than 100 characters. This is the single place to change when authentication is added.
+
+\section{Decoding and limits}
+\code{decode} wraps the body in \code{http.MaxBytesReader} (64 KiB), uses \code{DisallowUnknownFields}, and then calls \code{Validate}. Unknown fields, bad JSON and oversized bodies all produce 400 (FR-08, FR-10). Identifiers are checked against a UUID regular expression before reaching the database (FR-09). \code{limit} is clamped to the allowed maximum and \code{offset} to at least zero.
+
+\section{Status-code mapping}
+\begin{longtable}{@{}l l p{7.5cm}@{}}
+\toprule Status & Source & Meaning\\\midrule\endhead
+200, 201, 204 & success & OK, created (with \code{Location}), deleted.\\
+400 & \code{ErrInvalid}, bad id, bad JSON & Client input rejected.\\
+404 & \code{ErrNotFound} & No such user.\\
+409 & \code{ErrConflict} & E-mail already exists.\\
+500 & any other error & Logged in detail; client sees a generic message.\\
+503 & health check & Database unreachable.\\\bottomrule
+\end{longtable}
+
+\section{Examples}
+\begin{lstlisting}
+curl -s -XPOST https://host:8443/v1/users -H 'X-Actor: alice' \
+     -d '{"email":"a@x.com","full_name":"Ann"}'
+
+curl -s -XPUT https://host:8443/v1/users/<id> -H 'X-Actor: bob' \
+     -d '{"email":"a@x.com","full_name":"Ann B","status":"suspended"}'
+
+curl -s 'https://host:8443/v1/audit?row_id=<id>'
+\end{lstlisting}

@@ -1,0 +1,49 @@
+\chapter{Overview and architecture}
+\section{Goal}
+The project demonstrates a small, safe CRUD service using Go's standard library plus one PostgreSQL driver. Requirement identifiers (FR-, AU-, TR-, NF-) refer to the SRS.
+
+\section{Components}
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{4.2cm}p{10.3cm}@{}}
+\toprule Component & Responsibility\\\midrule\endhead
+\code{cmd/server/main.go} & Reads configuration, opens the connection pool, builds the HTTP server, handles signals and graceful shutdown.\\
+\code{internal/tlsconf} & Loads the certificate and key, builds the TLS 1.2+ configuration, reloads the certificate on request.\\
+\code{internal/api} & HTTP routing, request decoding, validation of identifiers, status-code mapping, middleware (timeout, panic recovery, logging).\\
+\code{internal/store} & All SQL. Domain types, input validation, transactions, audit writing, error mapping.\\
+\code{sql/01_owner_schema.sql} & Run as \code{webapp_owner}: schemas, tables, constraints, triggers, and the privileges of \code{webapp_user}.\\
+\code{sql/02_user_seed.sql} & Run as \code{webapp_user}: parameterised inserts of sample rows with their audit events.\\
+\code{sql/03_verify_user.sql} & Run as \code{webapp_user}: PASS/FAIL checks of the privilege boundaries.\\
+\code{deploy/} & \code{systemd} unit and example environment file.\\\bottomrule
+\end{longtable}
+
+\section{Request flow}
+\begin{enumerate}
+\item The \code{http.Server} accepts a TLS connection (HTTPS only), then reads the request under read and header timeouts.
+\item The middleware adds the HSTS header, a 10-second context and a panic guard.
+\item The \code{ServeMux} selects a handler by method and path pattern (for example \code{PUT /v1/users/{id}}).
+\item The handler validates the identifier and decodes the body (size limited, unknown fields rejected), then validates the fields.
+\item The handler calls one store method with the request context and the actor.
+\item The store opens a transaction, performs the change, writes the audit row, and commits.
+\item The handler maps the result or error to a status code and JSON body.
+\end{enumerate}
+
+\section{Dependency policy}
+Only \code{github.com/jackc/pgx/v5} is imported, and only for its \code{database/sql} driver registration in \code{main.go}. TLS uses the standard library only (\code{crypto/tls}). The store, API and tlsconf packages depend on the standard library only, so the driver can be replaced by editing one import line and the \code{sql.Open} driver name.
+
+\section{Source layout}
+\begin{lstlisting}
+crudsvc/
+  go.mod
+  README.md
+  cmd/server/main.go
+  internal/store/store.go
+  internal/api/api.go
+  internal/tlsconf/tlsconf.go
+  internal/tlsconf/tlsconf_test.go
+  sql/01_owner_schema.sql
+  sql/02_user_seed.sql
+  sql/03_verify_user.sql
+  deploy/crudsvc.service
+  deploy/env.example
+  docs/srs/            (this project's SRS, LaTeX)
+  docs/implementation/ (this document, LaTeX)
+\end{lstlisting}

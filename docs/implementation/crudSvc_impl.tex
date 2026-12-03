@@ -1,0 +1,42 @@
+\documentclass[a4paper,11pt]{report}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{booktabs,longtable,array}
+\usepackage{listings}
+\usepackage[dvipsnames]{xcolor}
+\usepackage{hyperref}
+\usepackage{fancyhdr}
+\usepackage{xstring}
+% \code{...}: verbatim-like inline text; spaces kept; line breaks allowed after / _ and .
+\newcommand{\code}[1]{{\ttfamily\expandafter\codeb\expandafter{\detokenize{#1}}}}
+\newcommand{\codeb}[1]{\StrSubstitute{#1}{/}{/\allowbreak}[\codea]\StrSubstitute{\codea}{\detokenize{_}}{\detokenize{_}\allowbreak}[\codea]\StrSubstitute{\codea}{.}{.\allowbreak}[\codea]\codea}
+\renewcommand{\arraystretch}{1.25}\emergencystretch=3em
+\setlength{\parskip}{4pt}\setlength{\parindent}{0pt}
+\lstset{basicstyle=\ttfamily\footnotesize,breaklines=true,frame=single,
+  numbers=left,numberstyle=\tiny\color{gray},xleftmargin=1.5em,framexleftmargin=1.5em,
+  columns=fullflexible,keepspaces=true,showstringspaces=false,
+  commentstyle=\color{OliveGreen}}
+\pagestyle{fancy}\fancyhf{}
+\lhead{Implementation Details}\rhead{CRUD Web Service}\cfoot{\thepage}
+\hypersetup{colorlinks=true,linkcolor=blue,urlcolor=blue}
+
+\title{Implementation Details\\[4pt]\large CRUD Web Service with PostgreSQL Audit Trail}
+\author{Companion to the Software Requirements Specification}
+\date{Version 1.0 \quad 23 November 2026}
+
+\begin{document}
+\maketitle
+\tableofcontents
+
+\input{ch1_overview}
+\input{ch2_database}
+\input{ch3_store}
+\input{ch4_api}
+\input{ch5_server}
+\input{ch6_deployment}
+\input{ch7_testing}
+\input{ch8_extending}
+\appendix
+\input{app_listings}
+\end{document}

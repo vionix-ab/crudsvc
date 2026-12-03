@@ -1,0 +1,52 @@
+\chapter{Database design}
+\section{Schemas}
+Two schemas separate concerns (constraint C3): \code{app} holds business data (user details) and \code{audit} holds audit records. They can be given different privileges and, later, different backup or retention policies.
+
+\section{Table app.users}
+\begin{longtable}{@{}l l p{7.6cm}@{}}
+\toprule Column & Type & Rule\\\midrule\endhead
+\code{user_id} & uuid & Primary key, default \code{gen_random_uuid()}.\\
+\code{email} & text & Not null, unique, length 3--254. Stored lower case by the service.\\
+\code{full_name} & text & Not null, length 1--200.\\
+\code{status} & text & Not null, default \code{active}, check in (\code{active}, \code{suspended}).\\
+\code{created_by} & text & Not null.\\
+\code{created_at} & timestamptz & Not null, default \code{now()}.\\
+\code{modified_by} & text & Not null.\\
+\code{modified_at} & timestamptz & Not null, default \code{now()}.\\\bottomrule
+\end{longtable}
+
+\section{Table audit.events}
+\begin{longtable}{@{}l l p{7.6cm}@{}}
+\toprule Column & Type & Rule\\\midrule\endhead
+\code{event_id} & bigint & Identity primary key (\code{GENERATED ALWAYS}).\\
+\code{action} & text & Check in (\code{create}, \code{update}, \code{delete}).\\
+\code{table_name} & text & Source table, for example \code{app.users}.\\
+\code{row_id} & uuid & Identifier of the changed row.\\
+\code{actor} & text & Who made the change.\\
+\code{old_data}, \code{new_data} & jsonb & Row before and after; null where not applicable.\\
+\code{created_by}, \code{created_at} & text, timestamptz & Traceability (same as actor and event time).\\
+\code{modified_by}, \code{modified_at} & text, timestamptz & Nullable and always empty (append-only).\\\bottomrule
+\end{longtable}
+Indexes on \code{(table_name, row_id)} and \code{created_at} support the audit queries.
+
+\section{Triggers}
+\begin{description}
+\item[\code{users_touch} (before update on \code{app.users})] Calls \code{app.touch_modified()}. It copies \code{created_by} and \code{created_at} from the old row (so clients cannot forge them) and sets \code{modified_at} to \code{now()}. The service sets \code{modified_by}. Satisfies TR-03.
+\item[\code{events_immutable} (before update or delete on \code{audit.events})] Calls \code{audit.block_changes()}, which raises an exception. Satisfies AU-04 even for privileged accounts that bypass grants (a superuser could still disable the trigger; protect that role).
+\end{description}
+
+\section{Database, accounts and privileges}
+The database is \code{webapp}, created by the PostgreSQL setup guide with two login roles: \code{webapp_owner}, which owns the database and the schemas and runs all schema changes, and \code{webapp_user}, the only account the running service uses (connection limit 20). \code{public} schema access is revoked from everyone, and \code{pg_hba.conf} lets \code{webapp_user} reach only the \code{webapp} database over password (SCRAM) connections from the listed addresses.
+The guide grants \code{CONNECT} on \code{webapp}, \code{USAGE} on schema \code{app}, and default privileges so that tables created by the owner in \code{app} give \code{webapp_user} \code{SELECT/INSERT/UPDATE/DELETE}. \code{sql/01_owner_schema.sql} adds the \code{audit} schema, grants \code{USAGE} on both schemas, repeats the \code{app.users} grant so the script is self-contained, and gives only \code{SELECT/INSERT} on \code{audit.events}. There is deliberately no default privilege on schema \code{audit}. Identity columns need no sequence grants because they are \code{GENERATED ALWAYS AS IDENTITY}. \code{webapp_user} cannot create, alter or drop objects (NF-03). Trigger functions have \code{EXECUTE} revoked from \code{PUBLIC} and a fixed \code{search_path}; triggers still fire for \code{webapp_user} because the privilege is checked when the trigger is created.
+
+\section{Installation}
+Prerequisite: the setup in the guide (database, roles, schema \code{app}, \code{pg_hba.conf}). Then:
+\begin{lstlisting}
+psql -h localhost -U webapp_owner -d webapp -v ON_ERROR_STOP=1 -f sql/01_owner_schema.sql
+psql -h localhost -U webapp_user  -d webapp -v ON_ERROR_STOP=1 -f sql/02_user_seed.sql
+psql -h localhost -U webapp_user  -d webapp -f sql/03_verify_user.sql
+\end{lstlisting}
+\code{gen_random_uuid()} is built in from PostgreSQL 13; no extension is required. All objects are schema-qualified in SQL and in the Go code, so the result does not depend on the \code{search_path} set for each role.
+
+\section{Populating the tables safely}
+\code{02_user_seed.sql} defines one prepared statement, \code{add_user(email, name, status, actor)}, and executes it per row. Values are bound parameters, never concatenated. The statement is a single \code{WITH ... INSERT} that writes the user and its audit event together, so either both rows exist or neither does (AU-02). E-mail is trimmed and lower-cased as the service does. \code{03_verify_user.sql} then proves the boundaries: no DDL, no audit update or delete, constraints enforced.

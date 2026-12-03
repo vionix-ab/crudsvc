@@ -1,0 +1,56 @@
+\chapter{Build and deployment}
+\section{Build}
+\begin{lstlisting}
+go mod tidy
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o crudsvc ./cmd/server
+\end{lstlisting}
+\code{go mod tidy} downloads the driver and writes \code{go.sum}; commit both files. The result is a static binary that can be copied to the VM with \code{scp}.
+
+\section{VM preparation}
+\begin{enumerate}
+\item Prepare the database and roles as in the setup guide, then run \code{01_owner_schema.sql} as \code{webapp_owner} and \code{02_user_seed.sql} as \code{webapp_user} (Chapter 2). \code{pg_hba.conf} admits \code{webapp_user} only from the addresses it lists, so run the service on the database host or follow the guide's remote-access section.
+\item Create a system user without a shell or home directory.
+\item Obtain a certificate and key for the host name (from your CA or Let's Encrypt) and place them in \code{/etc/crudsvc/tls}.
+\item Install the binary in \code{/opt/crudsvc} and the environment file in \code{/etc/crudsvc/env}, readable only by root and the service group (mode 640). The private key has the same mode (SC-06).
+\item Install the unit file and enable it.
+\end{enumerate}
+\begin{lstlisting}
+sudo useradd --system --no-create-home crudsvc
+sudo install -d /opt/crudsvc /etc/crudsvc
+sudo install -d -m 750 -g crudsvc /etc/crudsvc/tls
+sudo install -m 755 crudsvc /opt/crudsvc/crudsvc
+sudo install -m 640 -g crudsvc deploy/env.example /etc/crudsvc/env
+sudo cp deploy/crudsvc.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now crudsvc
+\end{lstlisting}
+
+\section{Certificates}
+For a demonstration, create a self-signed certificate:
+\begin{lstlisting}
+sudo openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+  -nodes -days 365 -subj "/CN=your.host.name" \
+  -addext "subjectAltName=DNS:your.host.name" \
+  -keyout /etc/crudsvc/tls/privkey.pem \
+  -out /etc/crudsvc/tls/fullchain.pem
+sudo chgrp crudsvc /etc/crudsvc/tls/*.pem
+sudo chmod 640 /etc/crudsvc/tls/privkey.pem
+\end{lstlisting}
+In production use a certificate from a trusted CA, with the chain in \code{fullchain.pem}. After renewal, run \code{sudo systemctl reload crudsvc}. Clients must trust the issuing CA; with a self-signed certificate use \code{curl -k} or pass \code{--cacert}.
+
+\section{The systemd unit}
+The unit runs the service as the unprivileged \code{crudsvc} user, loads configuration from \code{EnvironmentFile}, restarts on failure after 3 seconds, reloads the certificate on \code{systemctl reload} (\code{ExecReload} sends SIGHUP), and applies sandboxing options: \code{NoNewPrivileges}, \code{ProtectSystem=strict}, \code{ProtectHome}, \code{PrivateTmp}. It starts after \code{postgresql.service}.
+
+\section{Operations}
+\begin{longtable}{@{}p{5.2cm}p{9.3cm}@{}}
+\toprule Task & Command\\\midrule\endhead
+Status & \code{systemctl status crudsvc}\\
+Logs & \code{journalctl -u crudsvc -f}\\
+Restart & \code{sudo systemctl restart crudsvc}\\
+Health check & \code{curl -s https://host:8443/healthz}\\
+Reload certificate & \code{sudo systemctl reload crudsvc}\\
+Upgrade & Stop the service, replace the binary, start the service.\\\bottomrule
+\end{longtable}
+
+\section{Network exposure}
+Traffic is encrypted, but without authentication the port must still stay closed to the public. Allow it only from trusted addresses (for example with \code{ufw allow from <address> to any port 8443 proto tcp}). Do not open port 80: the service does not listen there.

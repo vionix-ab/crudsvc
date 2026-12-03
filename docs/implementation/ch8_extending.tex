@@ -1,0 +1,21 @@
+\chapter{Extending the service}
+\section{Adding authentication}
+Place an authentication middleware around the mux in \code{api.New}. It should verify the credential (token, mutual TLS or a session), place the verified identity in the request context, and make \code{actor(r)} read it from the context instead of the \code{X-Actor} header. Add authorisation checks per route. Authentication failures and denials should also be written to the audit log, as a new action value permitted by the check constraint.
+
+\section{Adding another entity}
+\begin{enumerate}
+\item Add the table to \code{01_owner_schema.sql} with the four traceability columns and a before-update trigger that reuses \code{app.touch_modified()} (or a shared function).
+\item Add grants for the service account.
+\item Add domain types, validation and CRUD methods to the store, calling \code{audit} with a new table name.
+\item Add handlers and routes to the API package.
+\end{enumerate}
+
+\section{Possible hardening}
+\begin{itemize}
+\item Database-side audit triggers so that changes made outside the service are also recorded.
+\item Hash-chaining audit rows to detect deletion by a privileged user.
+\item Mutual TLS: set \code{ClientAuth} and \code{ClientCAs} in the TLS configuration and derive the actor from the client certificate subject.
+\item Rate limiting and request identifiers in logs.
+\item Soft deletion and retention policies for the audit schema.
+\item Schema migrations with versioned files.
+\end{itemize}

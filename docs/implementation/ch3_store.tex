@@ -1,0 +1,33 @@
+\chapter{Store package}
+\section{Types}
+\code{User} mirrors \code{app.users} and is also the JSON response shape. \code{UserInput} contains the only fields a client may set: \code{email}, \code{full_name}, \code{status} (FR-10). \code{AuditEvent} mirrors \code{audit.events}.
+
+\section{Validation}
+\code{UserInput.Validate} trims and lower-cases the e-mail, trims the name, defaults the status to \code{active}, then checks e-mail syntax with \code{net/mail} (the parsed address must equal the input, which rejects display-name forms such as \code{Ann <a@x.com>}), name length in runes, and the status value (FR-07). Failures wrap the sentinel \code{ErrInvalid}. The database repeats the same rules as check constraints (NF-02).
+
+\section{Transactions and audit}
+Every write goes through \code{inTx}, which begins a transaction, runs a function, commits on success and rolls back otherwise (the deferred \code{Rollback} is a no-op after \code{Commit}). Inside that function the store performs the data change and then calls \code{audit}, which inserts the audit row using the same \code{*sql.Tx}. Therefore the change and its audit event commit or fail together (AU-02).
+
+\begin{longtable}{@{}l p{11.2cm}@{}}
+\toprule Operation & Steps inside the transaction\\\midrule\endhead
+Create & \code{INSERT ... RETURNING}; audit with new row only.\\
+Update & \code{SELECT ... FOR UPDATE} to lock and capture the old row; \code{UPDATE ... RETURNING}; audit with old and new rows. The lock prevents two concurrent updates from recording inconsistent before-images.\\
+Delete & \code{DELETE ... RETURNING}; audit with old row only.\\\bottomrule
+\end{longtable}
+Read operations (\code{GetUser}, \code{ListUsers}, \code{ListAudit}) run without a transaction.
+
+\section{Safe SQL}
+All values are passed as bound parameters (\code{$1}, \code{$2}, \ldots). The only dynamic SQL text is the fixed column list constant and the position of the \code{LIMIT} placeholder in \code{ListAudit}, which is derived from the number of arguments and never from client text (NF-01). The audit JSON is passed as a string and cast with \code{::jsonb}.
+
+\section{Error mapping}
+The store does not import the driver. It recognises database errors through an anonymous interface \code{SQLState() string}, which the driver's error type implements:
+\begin{longtable}{@{}l l p{7cm}@{}}
+\toprule SQLSTATE & Store error & Cause\\\midrule\endhead
+23505 & \code{ErrConflict} & Unique violation (duplicate e-mail), FR-06.\\
+22P02 & \code{ErrNotFound} & Invalid UUID text (defence in depth).\\
+no rows & \code{ErrNotFound} & \code{sql.ErrNoRows} converted by \code{scanUser}.\\
+other & unchanged & Logged by the API and returned as 500.\\\bottomrule
+\end{longtable}
+
+\section{Pagination}
+\code{ListUsers} orders by \code{(created_at, user_id)}, which gives a stable order for \code{LIMIT/OFFSET}. For very large tables, replace offset paging with keyset paging.
