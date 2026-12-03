@@ -12,6 +12,10 @@ Prerequisite: the PostgreSQL setup from the macOS guide (database `webapp`, role
 
 The service connects as `webapp_user` only: `DATABASE_URL=postgresql://webapp_user:PASSWORD@localhost:5432/webapp?sslmode=disable` (percent-encode special characters in the password).
 
+## Configuration (.env)
+
+The server reads `KEY=VALUE` lines from `.env` in the working directory (or the file named by `ENV_FILE`) at startup. Variables already set in the real environment win. Copy `deploy/env.example` to `.env`, edit it, and `chmod 600 .env`; never commit it.
+
 ## Build (Go 1.24+; develop on your machine, copy the binary)
     go mod tidy
     GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o crudsvc ./cmd/server
@@ -19,7 +23,7 @@ The service connects as `webapp_user` only: `DATABASE_URL=postgresql://webapp_us
 or, for a Mac mini M4, which is Apple silicon (arm64) running macOS (darwin), the equivalent is
 
     go mod tidy
-    GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o crudsvc ./cmd/server
+    GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o ./bin/crudsvc ./cmd/server
 
 ## TLS certificate
 The service refuses to start without `TLS_CERT_FILE` and `TLS_KEY_FILE`. Use a certificate from your CA or Let's Encrypt. For a demo, a self-signed one:
@@ -34,8 +38,15 @@ I used:
 
     mkdir -p ./TLS
     sudo openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 90 \
-    -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost" \
-    -keyout ./TLS/privkey.pem -out ./TLS/fullchain.pem
+      -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost" \
+      -keyout ./TLS/privkey.pem -out ./TLS/fullchain.pem
+    sudo chmod 600 ./TLS/privkey.pem
+
+## To run, may be run the following on Mac
+    sudo chown $USER TLS/*.pem
+    chmod 600 TLS/privkey.pem
+    chmod 644 TLS/fullchain.pem
+    chmod 600 .env
 
 After renewing the files run `sudo systemctl reload crudsvc` (SIGHUP; no downtime).
 

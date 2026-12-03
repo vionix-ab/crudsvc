@@ -20,6 +20,9 @@ The server is started with \code{srv.ListenAndServeTLS("", "")}; the certificate
 \end{itemize}
 In \code{main.go}, a goroutine listens for SIGHUP and calls \code{Reload}; the \code{systemd} unit maps \code{systemctl reload} to SIGHUP through \code{ExecReload}. Existing connections keep their session; new handshakes use the new certificate.
 
+\section{The .env file}
+At startup \code{loadEnvFile} in \code{main.go} reads \code{KEY=VALUE} lines from the file named by \code{ENV_FILE} (default \code{.env} in the working directory) using the standard library only. Blank lines and lines starting with \texttt{\#} are ignored, an optional \code{export} prefix is accepted, and matching single or double quotes around a value are removed. A variable that is already set in the process environment is not overwritten, so the real environment (for example systemd's \code{EnvironmentFile}) takes precedence. A missing default \code{.env} is ignored; a missing \code{ENV_FILE} that was named explicitly, or a malformed line, stops the service with an error. A warning is logged if the file is readable by group or others; use \code{chmod 600}.
+
 \section{Connection pool}
 \code{database/sql} provides the pool. Settings: at most 10 open and 4 idle connections (the \code{webapp_user} role is limited to 20 connections), connections recycled after 30 minutes. Keep the total below PostgreSQL's \code{max_connections}.
 

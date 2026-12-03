@@ -1,6 +1,7 @@
 # File exclusions
 *.synctex.gz
 *.DS_store
+*.env
 
 # Directory exclusions
 TLS/**

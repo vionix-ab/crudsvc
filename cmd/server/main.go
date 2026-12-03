@@ -1,13 +1,16 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,6 +23,10 @@ import (
 
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	if err := loadEnvFile(log); err != nil {
+		log.Error("load env file", "err", err)
+		os.Exit(1)
+	}
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
 		log.Error("DATABASE_URL is required")
@@ -90,4 +97,46 @@ func main() {
 		log.Error("shutdown", "err", err)
 	}
 	log.Info("stopped")
+}
+
+// loadEnvFile reads KEY=VALUE lines from the file named by ENV_FILE (default ".env")
+// and sets them in the process environment. Variables that are already set win, so a
+// real environment (for example systemd's EnvironmentFile) overrides the file.
+// A missing default ".env" is fine; a missing ENV_FILE that was set explicitly is an error.
+func loadEnvFile(log *slog.Logger) error {
+	path, explicit := os.LookupEnv("ENV_FILE")
+	if !explicit || path == "" {
+		path = ".env"
+	}
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) && !explicit {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err == nil && fi.Mode().Perm()&0o077 != 0 {
+		log.Warn("env file is readable by others; run chmod 600", "path", path)
+	}
+	sc := bufio.NewScanner(f)
+	for n := 1; sc.Scan(); n++ {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
+		k, v, ok := strings.Cut(line, "=")
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		if !ok || k == "" || strings.ContainsAny(k, " \t") {
+			return fmt.Errorf("%s:%d: expected KEY=VALUE", path, n)
+		}
+		if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') && v[len(v)-1] == v[0] {
+			v = v[1 : len(v)-1]
+		}
+		if _, set := os.LookupEnv(k); !set {
+			os.Setenv(k, v)
+		}
+	}
+	return sc.Err()
 }
