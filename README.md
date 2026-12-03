@@ -16,6 +16,11 @@ The service connects as `webapp_user` only: `DATABASE_URL=postgresql://webapp_us
     go mod tidy
     GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o crudsvc ./cmd/server
 
+or, for a Mac mini M4, which is Apple silicon (arm64) running macOS (darwin), the equivalent is
+
+    go mod tidy
+    GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o crudsvc ./cmd/server
+
 ## TLS certificate
 The service refuses to start without `TLS_CERT_FILE` and `TLS_KEY_FILE`. Use a certificate from your CA or Let's Encrypt. For a demo, a self-signed one:
 
@@ -24,6 +29,13 @@ The service refuses to start without `TLS_CERT_FILE` and `TLS_KEY_FILE`. Use a c
       -subj "/CN=your.host.name" -addext "subjectAltName=DNS:your.host.name" \
       -keyout /etc/crudsvc/tls/privkey.pem -out /etc/crudsvc/tls/fullchain.pem
     sudo chgrp crudsvc /etc/crudsvc/tls/*.pem && sudo chmod 640 /etc/crudsvc/tls/privkey.pem
+
+I used:
+
+    mkdir -p ./TLS
+    sudo openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 90 \
+    -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost" \
+    -keyout ./TLS/privkey.pem -out ./TLS/fullchain.pem
 
 After renewing the files run `sudo systemctl reload crudsvc` (SIGHUP; no downtime).
 

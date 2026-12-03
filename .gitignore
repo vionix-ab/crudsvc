@@ -1,2 +1,7 @@
 # File exclusions
 *.synctex.gz
+*.DS_store
+
+# Directory exclusions
+TLS/**
+bin/**
